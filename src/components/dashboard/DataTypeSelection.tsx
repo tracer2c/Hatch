@@ -9,6 +9,8 @@ import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
 import TransferManager from "@/components/dashboard/TransferManager";
 import { useBatchTransfers } from "@/hooks/useMachineTransfers";
+import { useAuth } from "@/hooks/useAuth";
+
 
 interface HouseInfo {
   id: string;
@@ -43,6 +45,8 @@ const DataTypeSelection = ({ houseId, onBack }: DataTypeSelectionProps) => {
   });
   const navigate = useNavigate();
   const { toast } = useToast();
+  const { profile } = useAuth();
+
 
   const { data: transfers = [], refetch: refetchTransfers } = useBatchTransfers(houseId);
 
@@ -165,6 +169,28 @@ const DataTypeSelection = ({ houseId, onBack }: DataTypeSelectionProps) => {
       route: `/data-entry/house/${houseId}/clears-injected`
     }
   ];
+
+  const allDataTypeIds = dataTypes.map(dt => dt.id);
+
+  // Legacy rule: if allowed_data_types is null or empty, treat as "all allowed"
+  const allowedDataTypes: string[] = (() => {
+    // If we don't have a profile yet, just allow everything so UI doesn't break
+    if (!profile) return allDataTypeIds;
+
+    // We expect Supabase to return this column now
+    const column = (profile as any).allowed_data_types as string[] | null | undefined;
+
+    if (!column || column.length === 0) {
+      // Legacy users or unrestricted → all forms allowed
+      return allDataTypeIds;
+    }
+
+    return column;
+  })();
+
+  // Final list of data types we’ll actually show
+  const visibleDataTypes = dataTypes.filter(dt => allowedDataTypes.includes(dt.id));
+
 
   if (!houseInfo) {
     return (
@@ -324,8 +350,19 @@ const DataTypeSelection = ({ houseId, onBack }: DataTypeSelectionProps) => {
           <p className="text-gray-600 mb-6">Choose what type of data you want to enter for this house</p>
         </div>
 
+        {visibleDataTypes.length === 0 && (
+          <Card className="mb-6">
+            <CardContent className="p-6">
+              <p className="text-sm text-gray-700">
+                You don't have any data entry forms assigned. Please contact your supervisor or administrator.
+              </p>
+            </CardContent>
+          </Card>
+        )}
+
+
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-          {dataTypes.map((dataType) => {
+          {visibleDataTypes.map((dataType) => {
             const IconComponent = dataType.icon;
             return (
               <Card 

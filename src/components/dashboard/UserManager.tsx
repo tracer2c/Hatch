@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Badge } from '@/components/ui/badge';
 import { Trash2, Edit, UserPlus, Eye, EyeOff } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Table,
   TableBody,
@@ -25,6 +26,10 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 
+// Added Data Types to grant or restrict access to Users
+const ALL_DATA_TYPES = ['egg-pack', 'fertility', 'residue', 'clears-injected'] as const;
+type DataTypeId = typeof ALL_DATA_TYPES[number];
+
 interface UserProfile {
   id: string;
   email: string;
@@ -33,6 +38,7 @@ interface UserProfile {
   phone: string | null;
   status: 'active' | 'inactive' | 'pending';
   created_at: string;
+  allowed_data_types?: string[] | null;
   user_roles: Array<{
     role: 'company_admin' | 'operations_head' | 'staff';
   }>;
@@ -49,21 +55,33 @@ const UserManager = () => {
     first_name: '',
     last_name: '',
     phone: '',
-    role: 'staff' as 'company_admin' | 'operations_head' | 'staff'
+    role: 'staff' as 'company_admin' | 'operations_head' | 'staff',
+    // If empty, we’ll treat it as "all forms allowed"
+    allowedDataTypes: [] as DataTypeId[],
   });
   const { toast } = useToast();
   const { profile } = useAuth();
 
   useEffect(() => {
+  if (profile?.company_id) {
+    setLoading(true);
     fetchUsers();
-  }, []);
+  }
+}, [profile?.company_id]);
+
 
   const fetchUsers = async () => {
+    // If profile or company_id isn't loaded yet, don't hit Supabase
+    if (!profile?.company_id) {
+      setLoading(false);
+      return;
+    }
+
     try {
       const { data: profilesData, error: profilesError } = await supabase
         .from('user_profiles')
         .select('*')
-        .eq('company_id', profile?.company_id)
+        .eq('company_id', profile.company_id)
         .order('created_at', { ascending: false });
 
       if (profilesError) throw profilesError;
@@ -71,14 +89,14 @@ const UserManager = () => {
       const { data: rolesData, error: rolesError } = await supabase
         .from('user_roles')
         .select('user_id, role')
-        .eq('company_id', profile?.company_id);
+        .eq('company_id', profile.company_id);
 
       if (rolesError) throw rolesError;
 
-      // Combine the data
-      const usersWithRoles = profilesData?.map(profile => ({
-        ...profile,
-        user_roles: rolesData?.filter(role => role.user_id === profile.id) || []
+      const usersWithRoles = profilesData?.map(profileRow => ({
+        ...profileRow,
+        allowed_data_types: (profileRow as any).allowed_data_types ?? null,
+        user_roles: rolesData?.filter(role => role.user_id === profileRow.id) || []
       })) || [];
 
       setUsers(usersWithRoles as UserProfile[]);
@@ -93,6 +111,7 @@ const UserManager = () => {
       setLoading(false);
     }
   };
+
 
   const createUser = async () => {
     if (!newUser.email || !newUser.password) {
@@ -119,18 +138,32 @@ const UserManager = () => {
 
       if (authError) throw authError;
 
+      console.log("Creating user with allowedDataTypes:", newUser.allowedDataTypes);
+      
       if (authData.user) {
-        // Update profile with additional info
-        const { error: profileError } = await supabase
+        // Ensure user_profiles row exists and is tied to auth.users.id
+        const { error: profileUpsertError } = await supabase
           .from('user_profiles')
-          .update({
-            first_name: newUser.first_name,
-            last_name: newUser.last_name,
-            phone: newUser.phone
-          })
-          .eq('id', authData.user.id);
+          .upsert(
+            {
+              id: authData.user.id,                       // use auth.users.id as PK
+              company_id: profile?.company_id || null,    // same company as the admin creating them
+              email: newUser.email,
+              first_name: newUser.first_name || null,
+              last_name: newUser.last_name || null,
+              phone: newUser.phone || null,
+              // If no specific forms selected, store NULL → treated as "all forms allowed"
+              allowed_data_types:
+                newUser.allowedDataTypes.length > 0
+                  ? newUser.allowedDataTypes
+                  : null,
+              // You can set default status if you like:
+              status: 'active',
+            } as any,
+            { onConflict: 'id' }
+          );
 
-        if (profileError) throw profileError;
+        if (profileUpsertError) throw profileUpsertError;
 
         // Update role if different from default
         if (newUser.role !== 'company_admin') {
@@ -144,7 +177,7 @@ const UserManager = () => {
 
         toast({
           title: "Success",
-          description: "User created successfully"
+          description: "User created successfully",
         });
 
         setNewUser({
@@ -153,11 +186,14 @@ const UserManager = () => {
           first_name: '',
           last_name: '',
           phone: '',
-          role: 'staff'
+          role: 'staff',
+          allowedDataTypes: [],
         });
         setIsDialogOpen(false);
         fetchUsers();
       }
+
+
     } catch (error: any) {
       console.error('Error creating user:', error);
       toast({
@@ -217,6 +253,66 @@ const UserManager = () => {
       });
     }
   };
+
+  const updateUserPermissions = async (userId: string, types: DataTypeId[]) => {
+    try {
+      console.log("updateUserPermissions -> sending", { 
+        userId, 
+        company_id: profile?.company_id, 
+        types 
+      });
+
+      const { error } = await supabase
+        .from('user_profiles')
+        .update({ allowed_data_types: types } as any)
+        .eq('id', userId)
+        .eq('company_id', profile?.company_id);
+
+      if (error) throw error;
+
+      toast({
+        title: "Success",
+        description: "Data entry access updated",
+      });
+
+      // Re-fetch to see the updated permissions reflected in UI
+      fetchUsers();
+    } catch (error) {
+      console.error("Error updating user permissions:", error);
+      toast({
+        title: "Error",
+        description: "Failed to update data entry access",
+        variant: "destructive",
+      });
+    }
+  };
+
+
+
+
+  const toggleDataType = (id: DataTypeId) => {
+    setNewUser(prev => ({
+      ...prev,
+      allowedDataTypes: prev.allowedDataTypes.includes(id)
+        ? prev.allowedDataTypes.filter(x => x !== id)
+        : [...prev.allowedDataTypes, id],
+    }));
+  };
+
+  const getEffectiveAllowedTypes = (user: UserProfile): DataTypeId[] => {
+  const column = (user.allowed_data_types || []) as string[];
+
+    if (!column || column.length === 0) {
+      // Legacy or unrestricted user → treat as "all forms allowed"
+      return [...ALL_DATA_TYPES];
+    }
+
+    // Only keep IDs we actually know about
+    return column.filter((id): id is DataTypeId => 
+      (ALL_DATA_TYPES as readonly string[]).includes(id)
+    );
+  };
+
 
   const getRoleColor = (role: string) => {
     switch (role) {
@@ -315,6 +411,58 @@ const UserManager = () => {
                   </SelectContent>
                 </Select>
               </div>
+              <div>
+                <Label>Data Entry Access</Label>
+                <p className="text-xs text-muted-foreground mb-2">
+                  If no forms are selected, this user will have access to <strong>all</strong> data entry forms.
+                </p>
+                <div className="space-y-2 mt-2">
+                  <div className="flex items-center space-x-2">
+                    <Checkbox
+                      id="egg-pack"
+                      checked={newUser.allowedDataTypes.includes('egg-pack')}
+                      onCheckedChange={() => toggleDataType('egg-pack')}
+                    />
+                    <Label htmlFor="egg-pack" className="cursor-pointer">
+                      Egg Pack Quality
+                    </Label>
+                  </div>
+
+                  <div className="flex items-center space-x-2">
+                    <Checkbox
+                      id="fertility"
+                      checked={newUser.allowedDataTypes.includes('fertility')}
+                      onCheckedChange={() => toggleDataType('fertility')}
+                    />
+                    <Label htmlFor="fertility" className="cursor-pointer">
+                      Fertility Analysis
+                    </Label>
+                  </div>
+
+                  <div className="flex items-center space-x-2">
+                    <Checkbox
+                      id="residue"
+                      checked={newUser.allowedDataTypes.includes('residue')}
+                      onCheckedChange={() => toggleDataType('residue')}
+                    />
+                    <Label htmlFor="residue" className="cursor-pointer">
+                      Residue Analysis
+                    </Label>
+                  </div>
+
+                  <div className="flex items-center space-x-2">
+                    <Checkbox
+                      id="clears-injected"
+                      checked={newUser.allowedDataTypes.includes('clears-injected')}
+                      onCheckedChange={() => toggleDataType('clears-injected')}
+                    />
+                    <Label htmlFor="clears-injected" className="cursor-pointer">
+                      Clears & Injected
+                    </Label>
+                  </div>
+                </div>
+              </div>
+
               <Button onClick={createUser} className="w-full">
                 Create User
               </Button>
@@ -337,64 +485,145 @@ const UserManager = () => {
                 <TableHead>Role</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Created</TableHead>
+                <TableHead>Data Entry Access</TableHead>
                 <TableHead>Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {users.map((user) => (
-                <TableRow key={user.id}>
-                  <TableCell>
-                    {user.first_name && user.last_name 
-                      ? `${user.first_name} ${user.last_name}`
-                      : 'No name set'
+              {users.map((user) => {
+                console.log("Rendering user row", {
+                id: user.id,
+                email: user.email,
+                allowed_data_types: user.allowed_data_types,
+              });
+                const effectiveTypes = getEffectiveAllowedTypes(user);
+
+                const handleToggleType = (type: DataTypeId) => {
+                  const isChecked = effectiveTypes.includes(type);
+                  let nextTypes: DataTypeId[];
+
+                  if (isChecked) {
+                    // Prevent unchecking the last remaining type -> avoid ending up with 0 and confusing semantics
+                    if (effectiveTypes.length === 1) {
+                      toast({
+                        title: "At least one form required",
+                        description: "Each user must have access to at least one data entry form.",
+                        variant: "destructive",
+                      });
+                      return;
                     }
-                  </TableCell>
-                  <TableCell>{user.email}</TableCell>
-                  <TableCell>{user.phone || 'Not set'}</TableCell>
-                  <TableCell>
-                    <Select 
-                      value={user.user_roles[0]?.role || 'staff'} 
-                      onValueChange={(value) => updateUserRole(user.id, value as any)}
-                    >
-                      <SelectTrigger className="w-32">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="staff">Staff</SelectItem>
-                        <SelectItem value="operations_head">Operations Head</SelectItem>
-                        <SelectItem value="company_admin">Company Admin</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </TableCell>
-                  <TableCell>
-                    <Badge className={getStatusColor(user.status)}>
-                      {user.status}
-                    </Badge>
-                  </TableCell>
-                  <TableCell>
-                    {new Date(user.created_at).toLocaleDateString()}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex gap-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => updateUserStatus(
-                          user.id, 
-                          user.status === 'active' ? 'inactive' : 'active'
-                        )}
+                    nextTypes = effectiveTypes.filter(t => t !== type);
+                  } else {
+                    nextTypes = [...effectiveTypes, type];
+                  }
+
+                  updateUserPermissions(user.id, nextTypes);
+                };
+
+                return (
+                  <TableRow key={user.id}>
+                    <TableCell>
+                      {user.first_name && user.last_name 
+                        ? `${user.first_name} ${user.last_name}`
+                        : 'No name set'
+                      }
+                    </TableCell>
+                    <TableCell>{user.email}</TableCell>
+                    <TableCell>{user.phone || 'Not set'}</TableCell>
+                    <TableCell>
+                      <Select 
+                        value={user.user_roles[0]?.role || 'staff'} 
+                        onValueChange={(value) => updateUserRole(user.id, value as any)}
                       >
-                        {user.status === 'active' ? (
-                          <EyeOff className="h-4 w-4" />
-                        ) : (
-                          <Eye className="h-4 w-4" />
-                        )}
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
+                        <SelectTrigger className="w-32">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="staff">Staff</SelectItem>
+                          <SelectItem value="operations_head">Operations Head</SelectItem>
+                          <SelectItem value="company_admin">Company Admin</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </TableCell>
+                    <TableCell>
+                      <Badge className={getStatusColor(user.status)}>
+                        {user.status}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      {new Date(user.created_at).toLocaleDateString()}
+                    </TableCell>
+
+                    {/* NEW: Data Entry Access cell */}
+                    <TableCell>
+                      <div className="space-y-1 text-xs">
+                        <div className="flex items-center space-x-2">
+                          <Checkbox
+                            id={`${user.id}-egg-pack`}
+                            checked={effectiveTypes.includes('egg-pack')}
+                            onCheckedChange={() => handleToggleType('egg-pack')}
+                          />
+                          <Label htmlFor={`${user.id}-egg-pack`} className="cursor-pointer">
+                            Egg Pack
+                          </Label>
+                        </div>
+                        <div className="flex items-center space-x-2">
+                          <Checkbox
+                            id={`${user.id}-fertility`}
+                            checked={effectiveTypes.includes('fertility')}
+                            onCheckedChange={() => handleToggleType('fertility')}
+                          />
+                          <Label htmlFor={`${user.id}-fertility`} className="cursor-pointer">
+                            Fertility
+                          </Label>
+                        </div>
+                        <div className="flex items-center space-x-2">
+                          <Checkbox
+                            id={`${user.id}-residue`}
+                            checked={effectiveTypes.includes('residue')}
+                            onCheckedChange={() => handleToggleType('residue')}
+                          />
+                          <Label htmlFor={`${user.id}-residue`} className="cursor-pointer">
+                            Residue
+                          </Label>
+                        </div>
+                        <div className="flex items-center space-x-2">
+                          <Checkbox
+                            id={`${user.id}-clears-injected`}
+                            checked={effectiveTypes.includes('clears-injected')}
+                            onCheckedChange={() => handleToggleType('clears-injected')}
+                          />
+                          <Label htmlFor={`${user.id}-clears-injected`} className="cursor-pointer">
+                            Clears & Injected
+                          </Label>
+                        </div>
+                      </div>
+                    </TableCell>
+
+                    {/* Actions cell (unchanged) */}
+                    <TableCell>
+                      <div className="flex gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => updateUserStatus(
+                            user.id, 
+                            user.status === 'active' ? 'inactive' : 'active'
+                          )}
+                        >
+                          {user.status === 'active' ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
+
           </Table>
         </CardContent>
       </Card>

@@ -31,7 +31,7 @@ import {
 /* ── Recharts ──────────────────────────────────────────────────────────────── */
 import {
   ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip as RechartsTooltip, Legend,
-  ReferenceLine, CartesianGrid, PieChart, Pie, Cell
+  ReferenceLine, CartesianGrid, PieChart, Pie, Area, AreaChart, Cell
 } from "recharts";
 
 /* ╭──────────────────────────────────────────────────────────────────────────╮
@@ -1353,11 +1353,367 @@ export default function EmbrexDashboard() {
     }));
   }, [hatcheryData]);
 
+    const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    
+
+    type HatcheryOverviewRow = {
+      unit: string;
+      totalEggs: number;
+      totalClears: number;
+      totalInjected: number;
+      totalHatch: number;
+    };
+
+    
+
+    const hatcheryOverviewData = useMemo(() => {
+    type HatcheryOverviewRow = {
+      unit: string;
+      totalEggs: number;
+      totalClears: number;
+      totalInjected: number;
+      totalHatch: number;
+    };
+
+    const map = new Map<string, HatcheryOverviewRow>();
+
+    // Use baseFilteredRows so it respects flocks, units, dates, etc.
+    baseFilteredRows.forEach((r) => {
+      const unit = (r.unit_name || "—").trim() || "—";
+
+      if (!map.has(unit)) {
+        map.set(unit, {
+          unit,
+          totalEggs: 0,
+          totalClears: 0,
+          totalInjected: 0,
+          totalHatch: 0,
+        });
+      }
+
+      const row = map.get(unit)!;
+      row.totalEggs += r.total_eggs_set ?? 0;
+      row.totalClears += r.eggs_cleared ?? 0;
+      row.totalInjected += r.eggs_injected ?? 0;
+      row.totalHatch += r.hatch_count ?? 0;
+    });
+
+    return Array.from(map.values()).sort((a, b) =>
+      a.unit.localeCompare(b.unit)
+    );
+  }, [baseFilteredRows]);
+
+
+    const map = new Map<string, HatcheryOverviewRow>();
+
+    // Build global monthly trend across ALL flocks in baseFilteredRows
+    type MonthPoint = {
+      label: string;       // Jan, Feb, ...
+      date: Date;
+      totalHatch: number;  // sum across all flocks
+      avgHatch: number;    // avg per row (or per flock, depending on data shape)
+    };
+    
+    const HatcheryOverviewTableCard = () => {
+    const rows = hatcheryOverviewData ?? [];
+
+    return (
+      <Card className="shadow-sm bg-white border-0">
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm font-semibold">
+            Clears and Injected
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="pt-1">
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr>
+                  <th className="py-1.5 px-2 text-left font-medium border-b border-slate-200">
+                    Hatchery
+                  </th>
+                  <th className="py-1.5 px-2 text-right font-medium border-b border-slate-200 border-l border-slate-100">
+                    Total Eggs
+                  </th>
+                  <th className="py-1.5 px-2 text-right font-medium border-b border-slate-200 border-l border-slate-100">
+                    Clears
+                  </th>
+                  <th className="py-1.5 px-2 text-right font-medium border-b border-slate-200 border-l border-slate-100">
+                    Injected
+                  </th>
+                  <th className="py-1.5 px-2 text-right font-medium border-b border-slate-200 border-l border-slate-100">
+                    Hatch
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {hatcheryOverviewData.map((row) => (
+                  <tr key={row.unit}>
+                    <td className="py-1.5 px-2 border-b border-slate-100">
+                      {row.unit}
+                    </td>
+                    <td className="py-1.5 px-2 text-right border-b border-slate-100 border-l border-slate-100">
+                      {row.totalEggs.toLocaleString()}
+                    </td>
+                    <td className="py-1.5 px-2 text-right border-b border-slate-100 border-l border-slate-100">
+                      {row.totalClears.toLocaleString()}
+                    </td>
+                    <td className="py-1.5 px-2 text-right border-b border-slate-100 border-l border-slate-100">
+                      {row.totalInjected.toLocaleString()}
+                    </td>
+                    <td className="py-1.5 px-2 text-right border-b border-slate-100 border-l border-slate-100">
+                      {row.totalHatch.toLocaleString()}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  };
+
+    const RankingOverviewCard = () => {
+    const [rankingMode, setRankingMode] = useState<"top" | "bottom">("top");
+    const [rankingCountInput, setRankingCountInput] = useState<string>("3");
+
+    // Sanitize ranking count
+    const rankingCount = (() => {
+      const n = Number(rankingCountInput);
+      if (!Number.isFinite(n) || n <= 0) return 3;
+      return Math.min(Math.floor(n), 20); // hard cap so we don't go wild
+    })();
+
+    type FlockAgg = {
+      flockNumber: number;
+      flockName: string;
+      totalHatch: number;
+    };
+
+    // Aggregate hatch numbers per flock from the filtered rows
+    const flockAggs: FlockAgg[] = useMemo(() => {
+      const map = new Map<number, FlockAgg>();
+
+      baseFilteredRows.forEach((r) => {
+        const key = r.flock_number;
+        if (!map.has(key)) {
+          map.set(key, {
+            flockNumber: key,
+            flockName: r.flock_name || `Flock #${key}`,
+            totalHatch: 0,
+          });
+        }
+        const agg = map.get(key)!;
+        agg.totalHatch += r.hatch_count ?? 0;
+      });
+
+      return Array.from(map.values());
+    }, [baseFilteredRows]);
+
+    if (!flockAggs.length) return null;
+
+    // Sort and slice according to Top/Bottom + ranking count
+    const rankedFlocks = useMemo(() => {
+      const sorted = [...flockAggs].sort((a, b) => {
+        if (rankingMode === "top") {
+          return b.totalHatch - a.totalHatch;
+        }
+        return a.totalHatch - b.totalHatch;
+      });
+      return sorted.slice(0, rankingCount);
+    }, [flockAggs, rankingMode, rankingCount]);
+
+    const totalFlocks = flockAggs.length;
+
+
+      // Build global monthly trend across ALL flocks in baseFilteredRows
+    type MonthPoint = {
+      label: string;       // Jan, Feb, ...
+      date: Date;
+      totalHatch: number;  // sum across all flocks
+      avgHatch: number;    // avg per row (or per flock, depending on data shape)
+    };
+
+    const monthlyTrend: MonthPoint[] = useMemo(() => {
+      if (!baseFilteredRows.length) return [];
+
+      const monthMap = new Map<string, { date: Date; sum: number; count: number }>();
+
+      baseFilteredRows.forEach((r) => {
+        if (!r.hatch_count) return;
+
+        const d = new Date(r.set_date);
+        const monthStart = startOfBucket(d, "month");
+        const key = monthStart.toISOString().slice(0, 10);
+
+        const existing = monthMap.get(key);
+        if (existing) {
+          existing.sum += r.hatch_count ?? 0;
+          existing.count += 1;
+        } else {
+          monthMap.set(key, {
+            date: monthStart,
+            sum: r.hatch_count ?? 0,
+            count: 1,
+          });
+        }
+      });
+
+      const months = Array.from(monthMap.values()).sort((a, b) => +a.date - +b.date);
+
+      return months.map((m) => {
+        const total = m.sum;
+        const avg = m.count ? m.sum / m.count : 0;
+        return {
+          label: MONTH_ABBR[m.date.getMonth()],
+          date: m.date,
+          totalHatch: total,
+          avgHatch: avg,
+        };
+      });
+    }, [baseFilteredRows]);
+
+
+    return (
+      <Card className="shadow-sm bg-white border-0 h-full flex flex-col">
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm font-semibold flex items-center justify-between">
+            <span>Ranking Overview</span>
+          </CardTitle>
+          <div className="mt-1 flex items-center justify-between gap-2">
+            {/* Top / Bottom toggle */}
+            <div className="flex items-center gap-1">
+              <Button
+                size="sm"
+                variant={rankingMode === "top" ? "default" : "outline"}
+                className="h-7 px-3 text-xs"
+                onClick={() => setRankingMode("top")}
+              >
+                Top
+              </Button>
+              <Button
+                size="sm"
+                variant={rankingMode === "bottom" ? "default" : "outline"}
+                className="h-7 px-3 text-xs"
+                onClick={() => setRankingMode("bottom")}
+              >
+                Bottom
+              </Button>
+            </div>
+
+            {/* Ranking input */}
+            <div className="flex items-center gap-1 text-xs">
+              <span className="text-slate-600">Ranking Option</span>
+              <Input
+                type="number"
+                className="h-7 w-16 text-xs"
+                value={rankingCountInput}
+                onChange={(e) => setRankingCountInput(e.target.value)}
+                min={1}
+              />
+            </div>
+          </div>
+        </CardHeader>
+
+        <CardContent className="pt-1 flex flex-col gap-3 flex-1 min-h-0 overflow-y-auto">
+          {/* Ranking table */}
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr>
+                  <th className="py-1.5 px-2 text-left font-medium border-b border-slate-200">
+                    Ranking
+                  </th>
+                  <th className="py-1.5 px-2 text-left font-medium border-b border-slate-200 border-l border-slate-100">
+                    Flock
+                  </th>
+                  <th className="py-1.5 px-2 text-right font-medium border-b border-slate-200 border-l border-slate-100">
+                    Hatch Numbers
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {rankedFlocks.map((row, idx) => {
+                  const rank =
+                    rankingMode === "top"
+                      ? idx + 1
+                      : totalFlocks - idx; // e.g. 100, 99, 98...
+
+                  return (
+                    <tr key={row.flockNumber}>
+                      <td className="py-1.5 px-2 border-b border-slate-100">
+                        {rank}
+                      </td>
+                      <td className="py-1.5 px-2 border-b border-slate-100 border-l border-slate-100">
+                        #{row.flockNumber} — {row.flockName}
+                      </td>
+                      <td className="py-1.5 px-2 text-right border-b border-slate-100 border-l border-slate-100">
+                        {row.totalHatch.toLocaleString()}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+
+            </table>
+          </div>
+
+          {/* Line + area chart for top/bottom group over months */}
+          {monthlyTrend.length > 0 && (
+            <div className="w-full h-32">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart
+                  data={monthlyTrend}
+                  margin={{ top: 4, right: 4, bottom: 0, left: 4 }}
+                >
+                  <XAxis
+                    dataKey="label"
+                    tick={{ fontSize: 10 }}
+                    tickLine={false}
+                    axisLine={false}
+                  />
+                  <YAxis hide width={0} />
+                  <RechartsTooltip
+                    formatter={(value: number, _name: string, props: any) => {
+                      const key = props.dataKey;
+                      const label = key === "totalHatch" ? "Total hatch" : "Avg per flock";
+                      return [`${(value ?? 0).toLocaleString()} chicks`, label];
+                    }}
+                  />
+
+                  <Area
+                    type="monotone"
+                    dataKey="totalHatch"
+                    name="Total hatch"
+                    stroke={PALETTE[5]}
+                    fill={PALETTE[5]}
+                    fillOpacity={0.18}
+                    strokeWidth={1}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="avgHatch"
+                    name="Avg per flock"
+                    stroke={PALETTE[1]}
+                    strokeWidth={2}
+                    dot={{ r: 3 }}
+                    isAnimationActive={false}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    );
+  };
+
   const renderDefaultDashboard = () => {
     const hatcheries = Object.keys(hatcheryData);
     
     return (
-      <div className="grid grid-cols-3 grid-rows-2 gap-3 h-full p-2">
+      <div className="grid grid-cols-3 grid-rows-2 gap-4 p-2">
         {/* Line Chart - Hatch % by Hatchery */}
         <Card id="hatch-line-chart" className="flex flex-col">
           <CardHeader className="pb-2">
@@ -1476,11 +1832,19 @@ export default function EmbrexDashboard() {
                 ))}
               </TableBody>
             </Table>
+            {/* <HatcheryOverviewTableCard /> */}
           </CardContent>
         </Card>
 
+        {/* Ranking Overview and Table Overview Card*/}
+        
+          <div className="min-h-0">
+            <RankingOverviewCard />
+          </div>
+
+
         {/* Donut Chart - Distribution (spans 2 columns) */}
-        <Card id="donut-chart" className="flex flex-col col-span-2">
+        <Card id="donut-chart" className="flex flex-col ">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm flex items-center gap-2">
               <PieChartIcon className="h-4 w-4 text-purple-600" />
@@ -1518,7 +1882,7 @@ export default function EmbrexDashboard() {
   /* Active facet & basic stats */
   const activeFacetObj = facets.find(f => f.key === activeFacet) || facets[0];
   const activeData = activeFacetObj ? chartDataForFacet(activeFacetObj.rows) : [];
-
+  const avgHatch = activeData.length ? (activeData.reduce((a,c)=>a+(c.hatch_percent||0),0)/activeData.length) : 0;
   const filterCount = (() => {
     let n = 0;
     if (facetBy !== DEFAULTS.facetBy) n++;
@@ -2088,7 +2452,7 @@ export default function EmbrexDashboard() {
                       ) : (
                         <div className="h-full" id="embrex-timeline-main-chart">
                           {renderDefaultDashboard()}
-                        </div>
+                        </div>                      
                       )}
                     </>
                   )}
