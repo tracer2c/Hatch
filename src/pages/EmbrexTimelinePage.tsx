@@ -1116,6 +1116,8 @@ export default function EmbrexDashboard() {
       );
     }
 
+
+
     if (viz === "donut") {
       // Aggregate data for donut chart
       const aggregated: Record<string, number> = {};
@@ -1579,7 +1581,7 @@ export default function EmbrexDashboard() {
       <Card className="shadow-sm bg-white border-0 h-full flex flex-col">
         <CardHeader className="pb-2">
           <CardTitle className="text-sm font-semibold flex items-center justify-between">
-            <span>Ranking Overview</span>
+            <span>Overall Ranking</span>
           </CardTitle>
           <div className="mt-1 flex items-center justify-between gap-2">
             {/* Top / Bottom toggle */}
@@ -1670,10 +1672,15 @@ export default function EmbrexDashboard() {
                   <XAxis
                     dataKey="label"
                     tick={{ fontSize: 10 }}
-                    tickLine={false}
-                    axisLine={false}
+                    tickLine={true}
+                    axisLine={true}
                   />
-                  <YAxis hide width={0} />
+                  <YAxis
+                    domain={['auto', 'auto']}
+                    tick={{ fontSize: 10 }}
+                    tickLine={true}
+                    axisLine={true}
+                  />
                   <RechartsTooltip
                     formatter={(value: number, _name: string, props: any) => {
                       const key = props.dataKey;
@@ -1709,75 +1716,78 @@ export default function EmbrexDashboard() {
     );
   };
 
+
+    const buildUnitSeries = (
+    unit: string,
+    hatchLineData: any[],
+    fertilityLineData: any[]
+  ) => {
+    // Assumes both arrays share the same "bucket" values
+    const fertilityByBucket = new Map<string, any>();
+    fertilityLineData.forEach((row) => fertilityByBucket.set(row.bucket, row));
+
+    return hatchLineData.map((hRow) => {
+      const fRow = fertilityByBucket.get(hRow.bucket) || {};
+      return {
+        bucket: hRow.bucket,
+        hatch: Number(hRow[unit] ?? 0),
+        fertility: Number(fRow[unit] ?? 0),
+      };
+    });
+  };
+
   const renderDefaultDashboard = () => {
     const hatcheries = Object.keys(hatcheryData);
     
     return (
-      <div className="grid grid-cols-3 grid-rows-2 gap-4 p-2">
-        {/* Line Chart - Hatch % by Hatchery */}
-        <Card id="hatch-line-chart" className="flex flex-col">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm flex items-center gap-2">
-              <TrendingUp className="h-4 w-4 text-blue-600" />
-              Hatch % by Hatchery
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="flex-1 min-h-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={hatchLineData} margin={{ top: 10, right: 20, left: 10, bottom: 10 }}>
-                <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
-                <XAxis dataKey="bucket" tick={{ fontSize: 10 }} />
-                <YAxis domain={[0, 100]} tick={{ fontSize: 10 }} />
-                <RechartsTooltip content={<CustomTooltip />} />
-                <Legend wrapperStyle={{ fontSize: '10px' }} />
-                {hatcheries.map((unit, idx) => (
-                  <Line
-                    key={unit}
-                    type="monotone"
-                    dataKey={unit}
-                    stroke={getHatcheryColor(unit, idx)}
-                    strokeWidth={2}
-                    dot={{ r: 2 }}
-                    name={`${unit} Hatch %`}
-                  />
-                ))}
-              </ComposedChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
+      <div className="grid grid-cols-4 grid-rows-[270px_400px] gap-4 p-2">
+        {/* Hatch% + Fertility% per hatchery (one card per hatchery) */}
+        {hatcheries.map((unit) => {
+          const unitSeries = buildUnitSeries(unit, hatchLineData, fertilityLineData);
 
-        {/* Line Chart - Fertility % by Hatchery */}
-        <Card id="fertility-line-chart" className="flex flex-col">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm flex items-center gap-2">
-              <TrendingUp className="h-4 w-4 text-green-600" />
-              Fertility % by Hatchery
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="flex-1 min-h-0">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={fertilityLineData} margin={{ top: 10, right: 20, left: 10, bottom: 10 }}>
-                <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
-                <XAxis dataKey="bucket" tick={{ fontSize: 10 }} />
-                <YAxis domain={[0, 100]} tick={{ fontSize: 10 }} />
-                <RechartsTooltip content={<CustomTooltip />} />
-                <Legend wrapperStyle={{ fontSize: '10px' }} />
-                {hatcheries.map((unit, idx) => (
-                  <Line
-                    key={unit}
-                    type="monotone"
-                    dataKey={unit}
-                    stroke={getHatcheryColor(unit, idx)}
-                    strokeWidth={2}
-                    dot={{ r: 2 }}
-                    name={`${unit} Fertility %`}
-                  />
-                ))}
-              </ComposedChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
+          return (
+            <Card key={unit} className="flex flex-col">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <TrendingUp className="h-4 w-4 text-blue-600" />
+                  {unit}: Hatch % & Fertility %
+                </CardTitle>
+              </CardHeader>
 
+              <CardContent className="flex-1 min-h-0">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={unitSeries} margin={{ top: 10, right: 20, left: 10, bottom: 10 }}>
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
+                    <XAxis dataKey="bucket" tick={{ fontSize: 10 }} />
+                    <YAxis domain={[0, 100]} tick={{ fontSize: 10 }} />
+                    <RechartsTooltip content={<CustomTooltip />} />
+                    <Legend wrapperStyle={{ fontSize: "10px" }} />
+
+                    <Line
+                      type="monotone"
+                      dataKey="hatch"
+                      stroke="#2563eb"
+                      strokeWidth={2}
+                      dot={{ r: 2 }}
+                      name="Hatch %"
+                    />
+
+                    <Line
+                      type="monotone"
+                      dataKey="fertility"
+                      stroke="#16a34a"
+                      strokeWidth={2}
+                      dot={{ r: 2 }}
+                      name="Fertility %"
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </CardContent>
+            </Card>
+          );
+        })}
+
+ 
         {/* Bar Chart - Clears & Injected */}
         <Card id="clears-bar-chart" className="flex flex-col">
           <CardHeader className="pb-2">
